@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LIVE TRACKING MAP (AUTO CIRCUIT & ANTINOISE MODE)</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { margin: 0; padding: 0; background: #111; font-family: sans-serif; height: 100vh; display: flex; flex-direction: column; }
+        #header { background: #000; color: #fff; padding: 10px 20px; display: flex; flex-direction: column; gap: 5px; border-bottom: 2px solid #333; z-index: 10000; }
+        #title_row { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #222; padding-bottom: 4px; }
+        #title { font-size: 16px; font-weight: bold; letter-spacing: 2px; color: #00ffff; }
+        #circuit_indicator { font-size: 14px; font-weight: bold; color: #ffcc00; background: #222; padding: 3px 10px; border-radius: 3px; font-family: monospace; }
+        #list_panel { display: flex; flex-direction: column; gap: 4px; padding: 2px 0; }
+        .car-status-row { 
+            display: flex; 
+            align-items: center; 
+            background: #1a1a1a; 
+            border: 1px solid #333; 
+            padding: 6px 15px; 
+            border-radius: 4px; 
+            font-family: monospace; 
+            font-size: 15px;
+            justify-content: space-between;
+        }
+        .car-main-info { display: flex; align-items: center; gap: 20px; }
+        .car-num { font-size: 18px; font-weight: bold; color: #fff; min-width: 50px; }
+        .car-speed { color: #0f0; min-width: 90px; text-align: right; }
+        .car-lap-count { color: #aaa; min-width: 70px; }
+        .car-lap-time { font-size: 18px; font-weight: bold; color: #fffb00; min-width: 120px; text-align: right; }
+        #map { flex: 1; width: 100%; background: #222; }
+        .smooth-marker { transition: transform 0.2s linear !important; }
+        .car-marker-html {
+            display: flex; justify-content: center; align-items: center;
+            color: #fff; font-family: Arial, sans-serif;
+            font-size: 10px; font-weight: bold; border: 2px solid #fff;
+            border-radius: 50%; width: 20px; height: 20px;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.5); text-align: center; line-height: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="header">
+    <div id="title_row">
+        <div id="title">PRIVATE LIVE TRACKING</div>
+        <div id="circuit_indicator">WAITING FOR M5...</div>
+    </div>
+    <div id="list_panel"></div>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js";
+    import { getDatabase, ref, onValue, off } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-database.js";
+
+    // アージアパシフィック（シンガポール）の本番用DBに完全同期
+    const firebaseConfig = {
+        databaseURL: "https://live-tracking-no-iphone-001-default-rtdb.asia-southeast1.firebasedatabase.app/"
+    };
+    
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    // 初期マップ位置は日本全土を見せて待机
+    const map = L.map('map').setView([36.0, 137.0], 5);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    // =============================================================
+    // 【物理定義辞書】M5の自動選別名と完全に連動する全国10コースのゲート定義
+    // =============================================================
+    const CIRCUIT_DICTIONARY = {
+        "okayama": {
+            dispName: "岡山国際サーキット",
+            viewCoords: [34.9250, 134.2210], zoom: 16,
+            targetLat: 34.914291, lngMin: 134.2185, lngMax: 134.2195
+        },
+        "fuji": {
+            dispName: "富士スピードウェイ",
+            viewCoords: [35.3720, 138.9260], zoom: 15,
+            targetLat: 35.367015, lngMin: 138.9295, lngMax: 138.9310
+        },
+        "suzuka": {
+            dispName: "鈴鹿サーキット",
+            viewCoords: [34.8430, 136.5410], zoom: 15,
+            targetLat: 34.845648, lngMin: 136.5380, lngMax: 136.5395
+        },
+        "tsukuba": {
+            dispName: "筑波サーキット",
+            viewCoords: [36.1990, 139.8700], zoom: 16,
+            targetLat: 36.199650, lngMin: 139.8715, lngMax: 139.8730
+        },
+        "sugo": {
+            dispName: "スポーツランドSUGO",
+            viewCoords: [38.1390, 140.7780], zoom: 15,
+            targetLat: 38.135110, lngMin: 140.7765, lngMax: 140.7780
+        },
+        "motegi": {
+            dispName: "モビリティリゾートもてぎ",
+            viewCoords: [36.5330, 140.2260], zoom: 15,
+            targetLat: 36.531230, lngMin: 140.2240, lngMax: 140.2255
+        },
+        "tokachi": {
+            dispName: "十勝スピードウェイ",
+            viewCoords: [42.8940, 143.0450], zoom: 15,
+            targetLat: 42.891200, lngMin: 143.0420, lngMax: 143.0440
+        },
+        "autopolis": {
+            dispName: "オートポリス",
+            viewCoords: [33.0360, 131.0200], zoom: 15,
+            targetLat: 33.031500, lngMin: 131.0150, lngMax: 131.0170
+        },
+        "central": {
+            dispName: "セントラルサーキット",
+            viewCoords: [35.0060, 134.9810], zoom: 16,
+            targetLat: 35.004200, lngMin: 134.9790, lngMax: 134.9805
+        },
+        "ebisu": {
+            dispName: "エビスサーキット(東)",
+            viewCoords: [37.7330, 140.3700], zoom: 16,
+            targetLat: 37.731500, lngMin: 140.3680, lngMax: 140.3695
+        }
+    };
+
+    function formatLapTime(ms) {
+        if (ms <= 0 || isNaN(ms)) return "--'--\"--";
+        const totalSeconds = ms / 1000;
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = Math.floor(totalSeconds % 60);
+        const cents = Math.floor((ms % 1000) / 10);
+        return `${minutes}'${seconds.toString().padStart(2, '0')}"${cents.toString().padStart(2, '0')}`;
+    }
+
+    const activeCars = {};
+    const tailColors = ['#ff3b30', '#ff9500', '#007aff', '#4cd964', '#ffcc00', '#5856d6', '#5ac8fa'];
+    let colorIndex = 0;
+
+    let currentCircuitKey = null;
+    let liveDataRef = null;
+
+    // -------------------------------------------------------------
+    // 【シーケンス1】最上層の看板部屋 (current_status) を常時監視
+    // -------------------------------------------------------------
+    const statusRef = ref(db, 'current_status');
+    
+    onValue(statusRef, (statusSnapshot) => {
+        const statusData = statusSnapshot.val();
+        if (!statusData || !statusData.circuit) return;
+
+        const detectedCircuit = statusData.circuit.toLowerCase();
+
+        // 判定されたサーキットが辞書にあり、かつ現在の表示と異なる場合は一発ワープ
+        if (CIRCUIT_DICTIONARY[detectedCircuit] && detectedCircuit !== currentCircuitKey) {
+            currentCircuitKey = detectedCircuit;
+            const config = CIRCUIT_DICTIONARY[currentCircuitKey];
+
+            // UI表示の更新
+            document.getElementById('circuit_indicator').innerText = config.dispName;
+            map.setView(config.viewCoords, config.zoom);
+
+            // 古い生座標部屋の監視（リッスン）がもしあれば完全に殺す
+            if (liveDataRef) { off(liveDataRef); }
+
+            // 既存の自車アイコンや軌跡をマップから一度一掃してリセット
+            Object.keys(activeCars).forEach(key => {
+                map.removeLayer(activeCars[key].marker);
+                map.removeLayer(activeCars[key].line);
+                delete activeCars[key];
+            });
+
+            // 【シーケンス2】動的に確定したサーキットの生座標部屋へ突入
+            startLiveTracking(currentCircuitKey);
+        }
+    });
+
+    // -------------------------------------------------------------
+    // 【シーケンス2】選択されたサーキット個別の5Hz監視
+    // -------------------------------------------------------------
+    function startLiveTracking(circuitKey) {
+        const config = CIRCUIT_DICTIONARY[circuitKey];
+        
+        // 例：/okayama/live ノードをリスニング
+        liveDataRef = ref(db, `${circuitKey}/live`);
+
+        onValue(liveDataRef, (snapshot) => {
+            const liveData = snapshot.val();
+            if (!liveData) return;
+
+            // M5単体化仕様に合わせて、一意の固定識別名（例: "M5-Unit"）として受ける
+            const carNo = "M5-Unit"; 
+
+            const lat = parseFloat(liveData.lat);
+            const lng = parseFloat(liveData.lng);
+            const spd = liveData.speed ? parseFloat(liveData.speed) : 0;
+            const ts = liveData.time || Date.now();
+
+            if (isNaN(lat) || isNaN(lng) || lat === 0 || lng === 0) return;
+
+            const newPos = [lat, lng];
+
+            // 新規登録時の初期化処理
+            if (!activeCars[carNo]) {
+                const currentLineColor = tailColors[colorIndex % tailColors.length];
+                colorIndex++;
+
+                const customIcon = L.divIcon({
+                    className: 'smooth-marker',
+                    html: `<div class="car-marker-html" style="background:${currentLineColor};">${carNo}</div>`,
+                    iconSize: [50, 24],
+                    iconAnchor: [25, 12]
+                });
+
+                const marker = L.marker(newPos, { icon: customIcon }).addTo(map);
+                const line = L.polyline([], { color: currentLineColor, weight: 4, opacity: 0.8, lineJoin: 'round' }).addTo(map);
+
+                activeCars[carNo] = {
+                    marker: marker,
+                    line: line,
+                    history: [newPos],
+                    color: currentLineColor,
+                    lastLat: lat,
+                    lastLng: lng,
+                    lastTs: ts, // 最初の基準タイムスタンプを設定
+                    lapCount: 0,
+                    lastCrossTs: null,
+                    currentLapDisplay: "--'--\"--"
+                };
+                return;
+            }
+
+            const carObj = activeCars[carNo];
+
+            // -------------------------------------------------------------
+            // 【新設：防弾タイムフィルター】
+            // 時間軸の逆転（GPSのマルチパスやパケット遅延ノイズ）を完全排除
+            // 届いたデータのタイムスタンプが、手元にある最後のデータと同じか古い場合は、描画を完全にスルーする。
+            // -------------------------------------------------------------
+            if (ts <= carObj.lastTs) {
+                return; 
+            }
+
+            // 安全なデータであることが確定したため、マーカー位置を更新
+            carObj.marker.setLatLng(newPos);
+
+            // -------------------------------------------------------------
+            // 【連動型自動ラップ】動的に読み込まれたサーキットのゲートで逆算補間
+            // -------------------------------------------------------------
+            if (lng >= config.lngMin && lng <= config.lngMax) {
+                let crossed = false;
+                let ratio = 0.5;
+
+                // 南から北へ突っ切った場合
+                if (carObj.lastLat <= config.targetLat && lat > config.targetLat) {
+                    crossed = true;
+                    const latDiffTotal = lat - carObj.lastLat;
+                    const latDiffToLine = config.targetLat - carObj.lastLat;
+                    ratio = latDiffTotal > 0 ? (latDiffToLine / latDiffTotal) : 0.5;
+                }
+                // 北から南へ突っ切った場合
+                else if (carObj.lastLat >= config.targetLat && lat < config.targetLat) {
+                    crossed = true;
+                    const latDiffTotal = carObj.lastLat - lat;
+                    const latDiffToLine = carObj.lastLat - config.targetLat;
+                    ratio = latDiffTotal > 0 ? (latDiffToLine / latDiffTotal) : 0.5;
+                }
+
+                if (crossed) {
+                    const timeDelta = ts - carObj.lastTs;
+                    const exactCrossTs = carObj.lastTs + (timeDelta * ratio);
+
+                    if (carObj.lastCrossTs !== null) {
+                        const lapTimeMs = exactCrossTs - carObj.lastCrossTs;
+                        // 30秒以上の現実的なタイムのみ周回としてカウント
+                        if (lapTimeMs > 30000) {
+                            carObj.lapCount++;
+                            carObj.currentLapDisplay = formatLapTime(lapTimeMs);
+                        }
+                    } else {
+                        carObj.lapCount = 1;
+                        carObj.currentLapDisplay = "TRACK IN";
+                    }
+                    carObj.lastCrossTs = exactCrossTs;
+                }
+            }
+
+            // 次フレーム用へのデータ保存（フィルター通過後のタイムスタンプを保存）
+            carObj.lastLat = lat;
+            carObj.lastLng = lng;
+            carObj.lastTs = ts;
+
+            // 軌跡配列の管理（5Hz配信用に長めの15点保持へ拡張）
+            carObj.history.push(newPos);
+            if (carObj.history.length > 15) { carObj.history.shift(); }
+            carObj.line.setLatLngs(carObj.history);
+
+            // サイドパネルへの情報反映
+            let listHtml = `
+                <div class="car-status-row" style="border-left: 5px solid ${carObj.color};">
+                    <div class="car-main-info">
+                        <div class="car-num">${carNo}</div>
+                        <div class="car-speed">${spd.toFixed(0)} <span style="font-size:11px;color:#666;">km/h</span></div>
+                        <div class="car-lap-count"><span style="color:#666;">LAP</span> ${carObj.lapCount}</div>
+                    </div>
+                    <div class="car-lap-time">${carObj.currentLapDisplay}</div>
+                </div>
+            `;
+            document.getElementById('list_panel').innerHTML = listHtml;
+        });
+    }
+</script>
+</body>
+</html>
